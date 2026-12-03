@@ -140,6 +140,11 @@ extern "C" {
 
     GGML_BACKEND_API ggml_backend_reg_t ggml_backend_cpu_reg(void);
 
+    // CPU_REPACK buffer over memory that already holds repacked weights; tensors allocated in it use the repack kernels [EXPERIMENTAL]
+    GGML_BACKEND_API ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_from_ptr(void * ptr, size_t size);
+    // repack layout of t in a CPU_REPACK buffer: groups of n_cols rows, interleaved in chunks of interleave bytes; false if t is not repacked [EXPERIMENTAL]
+    GGML_BACKEND_API bool ggml_backend_cpu_repack_get_layout(const struct ggml_tensor * t, int * n_cols, int * interleave);
+
     GGML_BACKEND_API void ggml_cpu_fp32_to_fp32(const float *,       float *, int64_t);
     GGML_BACKEND_API void ggml_cpu_fp32_to_i32 (const float *,     int32_t *, int64_t);
     GGML_BACKEND_API void ggml_cpu_fp32_to_fp16(const float *, ggml_fp16_t *, int64_t);

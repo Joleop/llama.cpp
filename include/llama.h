@@ -355,12 +355,31 @@ extern "C" {
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
         bool load_mtp;        // whether to load MTP layers
+        bool no_moe_experts;  // do not load the routed expert weights (*_exps); the context's moe_experts computes them [EXPERIMENTAL]
     };
 
     struct llama_sampler_seq_config {
         llama_seq_id           seq_id;
         struct llama_sampler * sampler;
     };
+
+    // [EXPERIMENTAL] MoE experts computed outside the graph (edge-moe-runtime streaming)
+    // With llama_context_params.moe_experts set, each MoE layer computes its router in the graph, then stops after the
+    // final router weights. The callback computes the down projections of the selected experts into `out`, and the
+    // graph applies the router weights and sums the experts in rank order, as without the callback.
+    // The tensors are in host memory and valid only during the call. Returning false fails llama_decode() with -3.
+    struct llama_moe_experts_args {
+        int32_t il;                    // layer
+        struct ggml_tensor * cur;      // [n_embd, n_tokens] F32 expert input
+        struct ggml_tensor * selected; // [n_expert_used, n_tokens] I32 selected experts in rank order
+        struct ggml_tensor * weights;  // [1, n_expert_used, n_tokens] F32 final router weights
+        struct ggml_tensor * up_exps;  // [n_embd, n_ff, n_expert], NULL when the experts are not loaded
+        struct ggml_tensor * gate_exps;
+        struct ggml_tensor * down_exps; // [n_ff, n_embd, n_expert]
+        struct ggml_tensor * out;      // [n_embd, n_expert_used, n_tokens] F32 down projection per rank, to be written
+    };
+
+    typedef bool (*llama_moe_experts_fn)(const struct llama_moe_experts_args * args, void * user_data);
 
     // NOTE: changing the default values of parameters marked as [EXPERIMENTAL] may cause crashes or incorrect results in certain configurations
     //       https://github.com/ggml-org/llama.cpp/pull/7544
@@ -399,6 +418,9 @@ extern "C" {
 
         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+
+        llama_moe_experts_fn moe_experts;           // computes the MoE experts outside the graph, NULL = in the graph [EXPERIMENTAL]
+        void *               moe_experts_user_data;
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted

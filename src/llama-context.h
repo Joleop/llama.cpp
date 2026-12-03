@@ -280,6 +280,10 @@ public:
     // returns the result of ggml_backend_sched_graph_compute_async execution
     ggml_status graph_compute(ggml_cgraph * gf, bool batched);
 
+    // scheduler eval callback when cparams.moe_experts is set: stops after the final router weights of each MoE
+    // layer and calls cparams.moe_experts, then forwards the nodes that cparams.cb_eval asks for
+    static bool moe_experts_eval(ggml_tensor * t, bool ask, void * user_data);
+
     // reserve a graph with a dummy ubatch of the specified size
     ggml_cgraph * graph_reserve(
         uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr);
@@ -346,6 +350,10 @@ private:
 
     llama_memory_ptr memory;
     llama_moe_cache_ptr moe_cache;
+
+    // the graph result being computed and whether cparams.moe_experts failed in it
+    const llm_graph_result * moe_experts_res = nullptr;
+    bool moe_experts_failed = false;
 
     // decode output (2-dimensional array: [n_outputs][n_vocab])
     buffer_view<float> logits = {nullptr, 0};

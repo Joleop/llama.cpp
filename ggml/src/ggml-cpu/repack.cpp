@@ -4550,6 +4550,7 @@ template <> void gemm<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
 class tensor_traits_base : public ggml::cpu::tensor_traits {
   public:
     virtual int repack(struct ggml_tensor * t, const void * data, size_t data_size) = 0;
+    virtual void get_layout(int & n_cols, int & interleave) const = 0;
 };
 
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
@@ -4923,6 +4924,11 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                        (int) NB_COLS, (int) INTER_SIZE);
         return ggml::cpu::repack::repack<BLOC_TYPE, INTER_SIZE, NB_COLS>(t, data, data_size);
     }
+
+    void get_layout(int & n_cols, int & interleave) const override {
+        n_cols     = NB_COLS;
+        interleave = INTER_SIZE;
+    }
 };
 
 }  // namespace ggml::cpu::repack
@@ -5170,9 +5176,7 @@ static const char * ggml_backend_cpu_repack_buffer_type_get_name(ggml_backend_bu
     GGML_UNUSED(buft);
 }
 
-static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
-    ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), size);
-
+static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_wrap(ggml_backend_buffer_type_t buft, ggml_backend_buffer_t buffer) {
     if (buffer == nullptr) {
         return nullptr;
     }
@@ -5183,6 +5187,10 @@ static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_type_alloc_buffer(gg
     buffer->iface.get_tensor  = nullptr;
     buffer->iface.cpy_tensor  = nullptr;
     return buffer;
+}
+
+static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
+    return ggml_backend_cpu_repack_buffer_wrap(buft, ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), size));
 }
 
 static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
@@ -5257,4 +5265,24 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
     };
 
     return &ggml_backend_cpu_buffer_type_repack;
+}
+
+ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_from_ptr(void * ptr, size_t size) {
+    return ggml_backend_cpu_repack_buffer_wrap(ggml_backend_cpu_repack_buffer_type(), ggml_backend_cpu_buffer_from_ptr(ptr, size));
+}
+
+bool ggml_backend_cpu_repack_get_layout(const struct ggml_tensor * t, int * n_cols, int * interleave) {
+#ifdef GGML_USE_CPU_REPACK
+    // the same choice as init_tensor of a CPU_REPACK buffer
+    auto * traits = (const ggml::cpu::repack::tensor_traits_base *) ggml_repack_get_optimal_repack_type(t);
+    if (traits != nullptr) {
+        traits->get_layout(*n_cols, *interleave);
+        return true;
+    }
+#else
+    GGML_UNUSED(t);
+#endif
+    GGML_UNUSED(n_cols);
+    GGML_UNUSED(interleave);
+    return false;
 }
