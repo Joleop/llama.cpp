@@ -383,6 +383,13 @@ llama_context::llama_context(
     cparams.moe_experts           = params.moe_experts;
     cparams.moe_experts_user_data = params.moe_experts_user_data;
 
+    if (model.no_moe_experts() && params.moe_experts == nullptr) {
+        throw std::runtime_error("the model was loaded without its MoE expert weights; moe_experts must compute them");
+    }
+    if (model.no_moe_experts() && params.moe_cache_size > 0) {
+        throw std::runtime_error("the MoE cache needs the expert weights, which the model did not load");
+    }
+
     // resolved after flash attention, see resolve_fused_ops()
     {
         cparams.fused_kv_rows = false;

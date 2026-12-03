@@ -355,6 +355,7 @@ extern "C" {
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
         bool load_mtp;        // whether to load MTP layers
+        bool no_moe_experts;  // do not load the routed expert weights (*_exps); the context's moe_experts computes them [EXPERIMENTAL]
     };
 
     struct llama_sampler_seq_config {
