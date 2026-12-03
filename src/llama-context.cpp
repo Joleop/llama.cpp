@@ -380,6 +380,9 @@ llama_context::llama_context(
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
 
+    cparams.moe_experts           = params.moe_experts;
+    cparams.moe_experts_user_data = params.moe_experts_user_data;
+
     // resolved after flash attention, see resolve_fused_ops()
     {
         cparams.fused_kv_rows = false;
@@ -1853,7 +1856,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         res->reset();
 
         ggml_backend_sched_reset(sched.get());
-        ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+        if (cparams.moe_experts) {
+            ggml_backend_sched_set_eval_callback(sched.get(), llama_context::moe_experts_eval, this);
+        } else {
+            ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
+        }
 
         //const auto t_start_us = ggml_time_us();
 
@@ -1886,7 +1893,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
     }
 
-    const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    moe_experts_res    = res;
+    moe_experts_failed = false;
+    auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    moe_experts_res = nullptr;
+    if (status == GGML_STATUS_SUCCESS && moe_experts_failed) {
+        // the eval callback stopped the graph, which the scheduler does not report as a failure
+        LLAMA_LOG_ERROR("%s: the MoE experts callback failed\n", __func__);
+        status = GGML_STATUS_FAILED;
+    }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
@@ -3127,6 +3142,44 @@ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph 
     LLAMA_LOG_INFO("%s: graph reallocation: nodes = %d (changed = %d), splits = %d, n_same = %d, n_diff = %d\n",
             __func__, ggml_graph_n_nodes(gf), graph_size_changed, ggml_backend_sched_get_n_splits(sched),
             lctx->n_reallocs_same, lctx->n_reallocs_diff);
+}
+
+bool llama_context::moe_experts_eval(ggml_tensor * t, bool ask, void * user_data) {
+    auto * lctx = static_cast<llama_context *>(user_data);
+    const auto & cparams = lctx->cparams;
+
+    const llm_graph_moe_stream * stream = nullptr;
+    if (lctx->moe_experts_res != nullptr) {
+        for (const auto & s : lctx->moe_experts_res->moe_streams) {
+            if (s.weights == t) {
+                stream = &s;
+                break;
+            }
+        }
+    }
+    const bool user_asks = cparams.cb_eval && cparams.cb_eval(t, true, cparams.cb_eval_user_data);
+    if (ask) {
+        return stream != nullptr || user_asks;
+    }
+
+    if (stream != nullptr) {
+        const llama_moe_experts_args args = {
+            /*.il        =*/ stream->il,
+            /*.cur       =*/ stream->cur,
+            /*.selected  =*/ stream->selected,
+            /*.weights   =*/ stream->weights,
+            /*.up_exps   =*/ stream->up_exps,
+            /*.gate_exps =*/ stream->gate_exps,
+            /*.down_exps =*/ stream->down_exps,
+            /*.out       =*/ stream->out,
+        };
+        if (!cparams.moe_experts(&args, cparams.moe_experts_user_data)) {
+            lctx->moe_experts_failed = true;
+            return false;
+        }
+    }
+
+    return user_asks ? cparams.cb_eval(t, false, cparams.cb_eval_user_data) : true;
 }
 
 ggml_status llama_context::graph_compute(
@@ -4451,6 +4504,8 @@ llama_context_params llama_context_default_params() {
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.moe_experts                 =*/ nullptr,
+        /*.moe_experts_user_data       =*/ nullptr,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,

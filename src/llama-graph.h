@@ -924,6 +924,18 @@ struct llm_graph_fused_node {
     int il;
 };
 
+// a MoE layer whose experts are computed by llama_context_params.moe_experts (see llama_moe_experts_args)
+struct llm_graph_moe_stream {
+    int32_t il;
+    ggml_tensor * cur;
+    ggml_tensor * selected;
+    ggml_tensor * weights;
+    ggml_tensor * up_exps;
+    ggml_tensor * gate_exps;
+    ggml_tensor * down_exps;
+    ggml_tensor * out;
+};
+
 class llm_graph_result {
 public:
     llm_graph_result(int64_t max_nodes);
@@ -988,6 +1000,8 @@ public:
 
     std::vector<llm_graph_input_ptr> inputs;
     std::vector<llm_graph_fused_node> fused_nodes;
+
+    std::vector<llm_graph_moe_stream> moe_streams;
 
     std::map<std::pair<const ggml_tensor *, const ggml_tensor *>, ggml_tensor *> hdmd_inputs;
 

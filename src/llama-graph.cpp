@@ -1439,6 +1439,7 @@ void llm_graph_result::reset() {
     inputs.clear();
     fused_nodes.clear();
     hdmd_inputs.clear();
+    moe_streams.clear();
 
     buf_compute_meta.resize(ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false));
 
@@ -2419,6 +2420,49 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
     ggml_build_forward_expand(gf, cur);
+
+    if (cparams.moe_experts != nullptr) {
+        // the experts are computed by cparams.moe_experts when the scheduler reaches the final weights (see
+        // llama_context::moe_experts_eval), and written to an input tensor that replaces the down projections
+        // only the plain gated SiLU experts are supported
+        GGML_ASSERT(!weight_before_ffn && type_op == LLM_FFN_SILU && loras->empty());
+        GGML_ASSERT(hdmd == nullptr || (hdmd->rot.count(up_exps) == 0 && hdmd->rot.count(gate_exps) == 0 && hdmd->rot.count(down_exps) == 0));
+        GGML_ASSERT(gate_up_exps == nullptr && up_exps_b == nullptr && gate_exps_b == nullptr && down_exps_b == nullptr);
+        GGML_ASSERT(up_exps_s == nullptr && gate_exps_s == nullptr && down_exps_s == nullptr && post_exp_norm == nullptr);
+        GGML_ASSERT(il < 0 || hparams.swiglu_clamp_exp[il] <= 1e-6f);
+
+        // the callback reads these after later nodes are allocated, so they must not share memory with them
+        ggml_set_output(cur);
+        ggml_set_output(selected_experts);
+        ggml_set_output(weights);
+
+        ggml_tensor * experts = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, n_expert_used, n_tokens);
+        ggml_set_input(experts);
+        cb(experts, "ffn_moe_down_ext", il);
+        res->moe_streams.push_back({ il, cur, selected_experts, weights, up_exps, gate_exps, down_exps, experts });
+
+        // as below: weight the experts, then sum them in rank order
+        experts = ggml_mul(ctx0, experts, weights);
+        cb(experts, "ffn_moe_weighted", il);
+        ggml_build_forward_expand(gf, experts);
+
+        ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
+        const uint32_t n_expert_used_il = hparams.n_expert_used(il);
+        for (uint32_t i = 0; i < n_expert_used_il; ++i) {
+            cur_experts[i] = ggml_view_2d(ctx0, experts, n_embd, n_tokens, experts->nb[2], i*experts->nb[1]);
+            ggml_build_forward_expand(gf, cur_experts[i]);
+        }
+        ggml_tensor * moe_out = cur_experts[0];
+        for (uint32_t i = 1; i < n_expert_used_il; ++i) {
+            moe_out = ggml_add(ctx0, moe_out, cur_experts[i]);
+            ggml_build_forward_expand(gf, moe_out);
+        }
+        if (n_expert_used_il == 1) {
+            moe_out = ggml_cont(ctx0, moe_out);
+        }
+        cb(moe_out, "ffn_moe_out", il);
+        return moe_out;
+    }
 
     // the experts of host-resident layers may be read from the MoE cache, and part of the misses computed from the host experts
     // the CPU part does not support weights before the FFN, LoRAs or rotated experts
